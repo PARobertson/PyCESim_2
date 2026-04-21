@@ -1,4 +1,4 @@
-import numpy as np
+import numpy as np 
 import pandas as pd
 import cclib
 import matplotlib.pyplot as plt
@@ -860,43 +860,44 @@ class CESim:
         if make_df:
             self.output_list_to_df()
 
-
-
-    def newton_equations(self,t,y):
+    def newton_equations(self, t, y):
         """Setup Newton equations for ODE solver.
 
         :param t: array of timebins for ODE calculation.
-        :param y: the first natoms*3 elements are x,y,z positions of each atom. 
+        :param y: the first natoms*3 elements are x,y,z positions of each atom.
         The next natoms*3 elements are vx,vy,vz of each atom
 
-        :return: dydt array the first natoms*3 are vx,vy,vz positions of each atom (i.e second half of y). 
-        Next natoms*3 are ax,ay,az (from F=ma)
+        :return: dydt array — first natoms*3 are vx,vy,vz (= second half of y),
+        next natoms*3 are ax,ay,az (from F=ma).
 
+        Vectorised implementation: all pairwise Coulomb forces are computed in
+        a single numpy broadcasting operation rather than a nested Python loop.
+        This eliminates O(N²) Python overhead at every ODE timestep.
         """
-
         charges = self.starting_conditions.samp_charges_list[self.sim_counter]
-        masses = self.starting_conditions.samp_masses_list[self.sim_counter]
-        
-        dydt = np.zeros((np.shape(y)))
-        n_atoms = np.shape(y)[0]/6
-        n_atoms = int(n_atoms)
-        for n in range(n_atoms):
-            ### Get initial velocities for the solution from the input
-            dydt[3*n] = y[3*n_atoms + 3*n]
-            dydt[3*n+1] = y[3*n_atoms + 3*n+1]
-            dydt[3*n+2] = y[3*n_atoms + 3*n+2]
-            
-            ## Now calculate forces
-            force = np.zeros((3,))
-            for k in range(n_atoms):
-                if k!=n:
-                    r1 = np.array([y[3*n], y[3*n+1], y[3*n+2]])
-                    r2 = np.array([y[3*k], y[3*k+1], y[3*k+2]])
-                    force += coulomb_force(r1,r2, charges[n], charges[k])
-                
-            dydt[3*n_atoms+3*n:3*n_atoms+3*n+3] = force/masses[n]
-    
-        return(dydt)
+        masses  = self.starting_conditions.samp_masses_list[self.sim_counter]
+        n_atoms = len(y) // 6
+
+        pos = y[:3*n_atoms].reshape(n_atoms, 3)   # (N, 3) positions
+        vel = y[3*n_atoms:].reshape(n_atoms, 3)   # (N, 3) velocities
+
+        # Pairwise displacement vectors r_i - r_j, shape (N, N, 3)
+        diff = pos[:, np.newaxis, :] - pos[np.newaxis, :, :]
+
+        # Pairwise distances, shape (N, N); inf on diagonal avoids self-force
+        dist = np.linalg.norm(diff, axis=2)
+        np.fill_diagonal(dist, np.inf)
+
+        # Coulomb: F_i = k * sum_j [ q_i * q_j * (r_i - r_j) / |r_ij|^3 ]
+        q_prod      = charges[:, np.newaxis] * charges[np.newaxis, :]  # (N, N)
+        force_scale = k * q_prod / dist**3                              # (N, N)
+        forces      = (force_scale[:, :, np.newaxis] * diff).sum(axis=1)  # (N, 3)
+
+        dydt = np.empty_like(y)
+        dydt[:3*n_atoms] = vel.ravel()
+        dydt[3*n_atoms:] = (forces / masses[:, np.newaxis]).ravel()
+
+        return dydt
             
 
 
